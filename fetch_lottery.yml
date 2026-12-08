@@ -1,0 +1,82 @@
+name: Sync Lottery Data
+
+on:
+  schedule:
+    - cron: '10 14 * * *'
+    - cron: '30 15 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch and build JSON
+        run: |
+          mkdir -p data
+          UA="Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)"
+          BASE="https://liuxin775.github.io/lotto-data"
+          for F in dlt plw; do
+            curl -sS -f --max-time 20 -o "data/$F.json" "$BASE/$F.json" || true
+          done
+          for GAME in 85 35; do
+            rm -f p_${GAME}_*.json
+            for P in 1 2 3 4; do
+              for T in 1 2 3; do
+                if curl -sS --max-time 30 -o t.json \
+                  -H "User-Agent: $UA" \
+                  -H "Referer: https://www.sporttery.cn/" \
+                  "https://webapi.sporttery.cn/gateway/lottery/getHistoryPageListV1.qry?gameNo=${GAME}&provinceId=0&pageSize=100&pageNo=${P}&isVerify=1" \
+                  && python3 -c "import json;json.load(open(\'t.json\'))" 2>/dev/null; then
+                  cp t.json p_${GAME}_${P}.json
+                  break
+                fi
+                sleep 3
+              done
+            done
+          done
+          python3 - <<'PY'
+          import json, glob
+          for game, out in ((85, "dlt"), (35, "plw")):
+              items = []
+              for f in glob.glob("p_%s_*.json" % game):
+                  try:
+                      items += json.load(open(f)).get("value", {}).get("list", [])
+                  except Exception:
+                      pass
+              seen, res = set(), []
+              for d in items:
+                  k = d.get("lotteryDrawNum")
+                  if k and k not in seen:
+                      seen.add(k); res.append(d)
+              res.sort(key=lambda x: str(x.get("lotteryDrawTime")), reverse=True)
+              if res:
+                  json.dump(res, open("data/%s.json" % out, "w"), ensure_ascii=False, indent=2)
+                  print(out, len(res), res[0].get("lotteryDrawTime"))
+              else:
+                  print(out, "NO_NEW_DATA")
+          PY
+          rm -f t.json p_*.json
+          ls -lh data
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: data
+
+  deploy:
+    needs: fetch
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
